@@ -45,6 +45,7 @@ PLAYER_LIGHT = [
 ]
 
 AI_CATALOG = ["Expectimax(d=1)", "Greedy", "QLearning", "Random"]
+SEAT_ROLE_OPTIONS = ["Human", "Expectimax(d=1)", "Greedy", "QLearning", "Random"]
 
 SPEED_PRESETS: list[tuple[str, int]] = [
     ("0.25x", 1200),
@@ -129,22 +130,36 @@ def make_agent(agent_name: str, seed: int, model_path: str = "models/q_table.pkl
     return RandomAgent(seed=seed, name="Random")
 
 
+def build_seats_from_roles(
+    role_names: list[str],
+    model_path: str = "models/q_table.pkl",
+) -> list[BaseAgent | None]:
+    """Build seat list from 4 role strings ('Human' or an AI model name)."""
+    seats: list[BaseAgent | None] = []
+    for p in range(PLAYERS):
+        role = role_names[p]
+        if role == "Human":
+            seats.append(None)
+        else:
+            seats.append(make_agent(role, seed=10 + p, model_path=model_path))
+    return seats
+
+
 def build_default_seats(
     human_seat: int | None = None,
     opponent_names: list[str] | None = None,
     model_path: str = "models/q_table.pkl",
 ) -> list[BaseAgent | None]:
     names = opponent_names if opponent_names is not None else AI_CATALOG
-    seats: list[BaseAgent | None] = []
+    roles: list[str] = []
     ai_idx = 0
     for p in range(PLAYERS):
         if human_seat == p:
-            seats.append(None)
+            roles.append("Human")
         else:
-            chosen = names[ai_idx % len(names)]
-            seats.append(make_agent(chosen, seed=10 + p, model_path=model_path))
+            roles.append(names[ai_idx % len(names)])
             ai_idx += 1
-    return seats
+    return build_seats_from_roles(roles, model_path=model_path)
 
 
 class Button:
@@ -182,7 +197,7 @@ class Button:
 
 
 class LudoGUI:
-    """Multi-screen Pygame-CE Ludo Terminal: Main Menu -> Setup -> Live Match."""
+    """Multi-screen Pygame-CE Ludo Terminal: Main Menu -> Multiplayer/AI Setup -> Live Match."""
 
     def __init__(
         self,
@@ -203,15 +218,19 @@ class LudoGUI:
 
         self.seed = seed
         self.env = LudoEnv(seed=seed)
-        self.seats: list[BaseAgent | None] = seats if seats is not None else build_default_seats()
+
+        # Active seat roles (used for restarts and custom multiplayer setup)
+        self.seat_roles: list[str] = ["Human", "Expectimax(d=1)", "Greedy", "QLearning"]
+        if seats is not None:
+            self.seats = seats
+            self.seat_roles = ["Human" if s is None else s.name for s in seats]
+        else:
+            self.seats = build_seats_from_roles(AI_CATALOG)
+
         self.step_delay_ms = step_delay_ms
 
-        # Screen state: "menu" | "setup_human" | "game"
+        # Screen state: "menu" | "setup_custom" | "game"
         self.screen_state = initial_screen
-
-        # Human setup state
-        self.selected_human_seat = 0
-        self.selected_opponents = ["Expectimax(d=1)", "Greedy", "QLearning"]
 
         # Game state
         self.paused = False
@@ -222,31 +241,34 @@ class LudoGUI:
         self.last_step_time = 0
         self.token_hitboxes: dict[tuple[int, int], tuple[int, int]] = {}
 
-        # Reusable buttons
         self._init_buttons()
         if initial_screen == "game":
             self._prepare_turn_state()
 
     def _init_buttons(self) -> None:
         # Main Menu buttons
-        cx = WIDTH // 2 - 220
-        self.btn_menu_ai = Button((cx, 250, 440, 74), "1.  AI vs AI Match  (All 4 Models)", border=ACCENT_BLUE)
-        self.btn_menu_human = Button((cx, 346, 440, 74), "2.  Human vs AI Match", border=ACCENT_GREEN)
-        self.btn_menu_quit = Button((cx, 442, 440, 62), "3.  Exit", border=(120, 128, 140))
+        cx = WIDTH // 2 - 230
+        self.btn_menu_ai = Button((cx, 245, 460, 74), "1.  AI vs AI Match  (All 4 Models)", border=ACCENT_BLUE)
+        self.btn_menu_multi = Button(
+            (cx, 340, 460, 74), "2.  Multiplayer / Human vs AI Setup", border=ACCENT_GREEN
+        )
+        self.btn_menu_quit = Button((cx, 435, 460, 62), "3.  Exit", border=(120, 128, 140))
 
-        # Human Setup buttons
-        self.btn_seat_choices = [
-            Button((230 + i * 160, 230, 140, 54), PLAYER_NAMES[i], bg=PLAYER_COLORS[i], hover_bg=PLAYER_COLORS[i])
+        # Custom Multiplayer Setup: Quick presets
+        self.btn_preset_1h = Button((210, 185, 200, 42), "1 Human + 3 AIs", border=ACCENT_BLUE)
+        self.btn_preset_2h = Button((435, 185, 200, 42), "2 Humans + 2 AIs", border=ACCENT_BLUE)
+        self.btn_preset_4h = Button((660, 185, 210, 42), "4 Humans (Pass & Play)", border=ACCENT_BLUE)
+
+        # Custom Multiplayer Setup: 4 Seat role cyclers (Red, Green, Yellow, Blue)
+        self.btn_seat_role_cycles = [
+            Button((430, 265 + i * 66, 440, 50), self.seat_roles[i], border=PLAYER_COLORS[i])
             for i in range(PLAYERS)
         ]
-        self.btn_opp_cycles = [
-            Button((430, 345 + i * 64, 280, 48), self.selected_opponents[i], border=ACCENT_BLUE)
-            for i in range(3)
-        ]
+
+        self.btn_setup_back = Button((WIDTH // 2 - 230, 565, 210, 56), "Back to Menu", border=(130, 138, 150))
         self.btn_setup_start = Button(
-            (WIDTH // 2 + 20, 580, 210, 56), "Start Match", bg=ACCENT_GREEN, hover_bg=(56, 180, 80)
+            (WIDTH // 2 + 20, 565, 210, 56), "Start Match", bg=ACCENT_GREEN, hover_bg=(56, 180, 80)
         )
-        self.btn_setup_back = Button((WIDTH // 2 - 230, 580, 210, 56), "Back to Menu", border=(130, 138, 150))
 
         # Top Bar & Game Controls
         self.btn_top_menu = Button((28, 10, 120, 36), "< Main Menu", border=(120, 128, 140))
@@ -271,24 +293,10 @@ class LudoGUI:
         )
         self.btn_over_menu = Button((BOARD_ORIGIN[0] + 365, 420, 190, 50), "Main Menu", border=ACCENT_BLUE)
 
-    def start_ai_vs_ai(self) -> None:
+    def start_match_with_roles(self, roles: list[str]) -> None:
         self.seed += 1
-        self.seats = build_default_seats(human_seat=None, opponent_names=AI_CATALOG)
-        self.env.reset(seed=self.seed)
-        self.paused = False
-        self.pending_dice = None
-        self.valid_actions = []
-        self.waiting_for_human_roll = False
-        self.screen_state = "game"
-        self.status_msg = "AI vs AI: All 4 models competing!"
-        self.last_step_time = pygame.time.get_ticks()
-
-    def start_human_vs_ai(self) -> None:
-        self.seed += 1
-        self.seats = build_default_seats(
-            human_seat=self.selected_human_seat,
-            opponent_names=self.selected_opponents,
-        )
+        self.seat_roles = roles[:]
+        self.seats = build_seats_from_roles(self.seat_roles)
         self.env.reset(seed=self.seed)
         self.paused = False
         self.pending_dice = None
@@ -296,6 +304,10 @@ class LudoGUI:
         self.screen_state = "game"
         self.last_step_time = pygame.time.get_ticks()
         self._prepare_turn_state()
+
+    def start_ai_vs_ai(self) -> None:
+        self.start_match_with_roles(AI_CATALOG)
+        self.status_msg = "AI vs AI: All 4 models competing!"
 
     def _prepare_turn_state(self) -> None:
         if self.env.done:
@@ -305,7 +317,7 @@ class LudoGUI:
             self.waiting_for_human_roll = True
             self.pending_dice = None
             self.valid_actions = []
-            self.status_msg = f"Your turn ({PLAYER_NAMES[p]}) — Click 'Roll Dice' or press SPACE."
+            self.status_msg = f"{PLAYER_NAMES[p]} (Human) — Click 'Roll Dice' or press SPACE."
         else:
             self.waiting_for_human_roll = False
 
@@ -321,7 +333,7 @@ class LudoGUI:
         if not self.valid_actions:
             self.status_msg = f"{PLAYER_NAMES[p]} ({who}) rolled {self.pending_dice} — no moves."
         elif self.seats[p] is None:
-            self.status_msg = f"Rolled {self.pending_dice}! Click a highlighted token (or 1-4)."
+            self.status_msg = f"{PLAYER_NAMES[p]} rolled {self.pending_dice}! Click a highlighted token."
         else:
             self.status_msg = f"{PLAYER_NAMES[p]} ({who}) rolled {self.pending_dice}..."
         self.last_step_time = pygame.time.get_ticks()
@@ -375,7 +387,7 @@ class LudoGUI:
     # ------------------------------------------------------------------
     def _draw_menu_screen(self) -> None:
         self.screen.fill(BG_COLOR)
-        card = pygame.Rect(WIDTH // 2 - 280, 90, 560, 470)
+        card = pygame.Rect(WIDTH // 2 - 290, 90, 580, 470)
         pygame.draw.rect(self.screen, PANEL_BG, card, border_radius=16)
         pygame.draw.rect(self.screen, (65, 74, 90), card, 2, border_radius=16)
 
@@ -387,45 +399,56 @@ class LudoGUI:
         self.screen.blit(sub, sub.get_rect(center=(WIDTH // 2, 195)))
 
         self.btn_menu_ai.draw(self.screen, self.font_title)
-        self.btn_menu_human.draw(self.screen, self.font_title)
+        self.btn_menu_multi.draw(self.screen, self.font_title)
         self.btn_menu_quit.draw(self.screen, self.font_med)
 
         footer = self.font_sm.render(
-            "Models: Expectimax(d=1)  |  Greedy Heuristic  |  Tabular Q-Learning  |  Random",
+            "Supports 0-4 Human Players & Expectimax / Greedy / Q-Learning / Random AIs",
             True,
             TEXT_MUTED,
         )
         self.screen.blit(footer, footer.get_rect(center=(WIDTH // 2, 600)))
 
     # ------------------------------------------------------------------
-    # Screen 2: Human vs AI Setup
+    # Screen 2: Custom Multiplayer & AI Setup
     # ------------------------------------------------------------------
     def _draw_setup_screen(self) -> None:
         self.screen.fill(BG_COLOR)
-        panel = pygame.Rect(160, 75, WIDTH - 320, HEIGHT - 150)
+        panel = pygame.Rect(150, 65, WIDTH - 300, HEIGHT - 130)
         pygame.draw.rect(self.screen, PANEL_BG, panel, border_radius=16)
         pygame.draw.rect(self.screen, (65, 74, 90), panel, 2, border_radius=16)
 
-        title = self.font_hero.render("Human vs AI Setup", True, TEXT_LIGHT)
-        self.screen.blit(title, title.get_rect(center=(WIDTH // 2, 125)))
+        title = self.font_hero.render("Multiplayer & AI Seat Setup", True, TEXT_LIGHT)
+        sub = self.font_sm.render(
+            "Click any color slot below to switch between Human and AI agents", True, TEXT_MUTED
+        )
+        self.screen.blit(title, title.get_rect(center=(WIDTH // 2, 112)))
+        self.screen.blit(sub, sub.get_rect(center=(WIDTH // 2, 150)))
 
-        lbl_color = self.font_med.render("1. Choose Your Color:", True, ACCENT_GOLD)
-        self.screen.blit(lbl_color, (230, 192))
+        # Quick preset buttons
+        self.btn_preset_1h.draw(self.screen, self.font_sm)
+        self.btn_preset_2h.draw(self.screen, self.font_sm)
+        self.btn_preset_4h.draw(self.screen, self.font_sm)
 
-        for idx, btn in enumerate(self.btn_seat_choices):
-            btn.draw(self.screen, self.font_med, active=(idx == self.selected_human_seat))
+        # 4 Color rows (Red, Green, Yellow, Blue)
+        for p in range(PLAYERS):
+            row_y = 265 + p * 66
+            badge = pygame.Rect(210, row_y, 195, 50)
+            pygame.draw.rect(self.screen, PLAYER_COLORS[p], badge, border_radius=8)
+            color_txt = self.font_title.render(f"{PLAYER_NAMES[p]} (Seat {p + 1})", True, (255, 255, 255))
+            self.screen.blit(color_txt, color_txt.get_rect(center=badge.center))
 
-        lbl_opps = self.font_med.render("2. Click AI Opponents to Cycle Models:", True, ACCENT_GOLD)
-        self.screen.blit(lbl_opps, (230, 308))
+            role = self.seat_roles[p]
+            btn = self.btn_seat_role_cycles[p]
+            btn.label = f"Human Player  (Click to change)" if role == "Human" else f"AI: {role}  (Click to change)"
+            btn.draw(self.screen, self.font_med, active=(role == "Human"))
 
-        opp_seats = [p for p in range(PLAYERS) if p != self.selected_human_seat]
-        for i, seat_idx in enumerate(opp_seats):
-            seat_lbl = self.font_med.render(
-                f"Seat {seat_idx + 1} ({PLAYER_NAMES[seat_idx]}):", True, PLAYER_COLORS[seat_idx]
-            )
-            self.screen.blit(seat_lbl, (230, 358 + i * 64))
-            self.btn_opp_cycles[i].label = self.selected_opponents[i]
-            self.btn_opp_cycles[i].draw(self.screen, self.font_med)
+        human_count = sum(1 for r in self.seat_roles if r == "Human")
+        ai_count = PLAYERS - human_count
+        summary = self.font_med.render(
+            f"Lineup: {human_count} Human(s)  +  {ai_count} AI Agent(s)", True, ACCENT_GOLD
+        )
+        self.screen.blit(summary, summary.get_rect(center=(WIDTH // 2, 535)))
 
         self.btn_setup_back.draw(self.screen, self.font_med)
         self.btn_setup_start.draw(self.screen, self.font_title)
@@ -536,7 +559,8 @@ class LudoGUI:
 
         pygame.draw.rect(self.screen, PANEL_BG, (px, py, pw, ph), border_radius=10)
 
-        mode_name = "Human vs AI" if any(s is None for s in self.seats) else "AI vs AI Match"
+        human_cnt = sum(1 for s in self.seats if s is None)
+        mode_name = "AI vs AI Match" if human_cnt == 0 else f"Multiplayer ({human_cnt} Human)"
         self.screen.blit(self.font_title.render(mode_name, True, TEXT_LIGHT), (px + 18, py + 14))
         self.screen.blit(
             self.font_sm.render(
@@ -557,7 +581,7 @@ class LudoGUI:
 
         self.screen.blit(self.font_title.render(dice_str, True, ACCENT_GOLD), (px + 32, py + 84))
         self.screen.blit(
-            self.font_sm.render(f"Turn: {PLAYER_NAMES[cur_p]} ({cur_who})", True, TEXT_LIGHT),
+            self.font_sm.render(f"Active: {PLAYER_NAMES[cur_p]} ({cur_who})", True, TEXT_LIGHT),
             (px + 32, py + 118),
         )
 
@@ -568,10 +592,13 @@ class LudoGUI:
         y_cursor = py + 226
         for p in range(PLAYERS):
             card = pygame.Rect(px + 18, y_cursor, pw - 36, 74)
-            pygame.draw.rect(self.screen, CARD_BG, card, border_radius=8)
+            is_turn = (p == cur_p and not self.env.done)
+            pygame.draw.rect(self.screen, CARD_HOVER if is_turn else CARD_BG, card, border_radius=8)
             pygame.draw.rect(self.screen, PLAYER_COLORS[p], (px + 18, y_cursor, 8, 74), border_radius=4)
+            if is_turn:
+                pygame.draw.rect(self.screen, ACCENT_GOLD, card, 1, border_radius=8)
 
-            agent_label = "Human (You)" if self.seats[p] is None else self.seats[p].name
+            agent_label = "Human" if self.seats[p] is None else self.seats[p].name
             self.screen.blit(
                 self.font_med.render(f"{PLAYER_NAMES[p]}: {agent_label}", True, TEXT_LIGHT),
                 (px + 36, y_cursor + 10),
@@ -588,7 +615,6 @@ class LudoGUI:
             )
             y_cursor += 86
 
-        # Live status message
         self.screen.blit(self.font_sm.render(self.status_msg[:46], True, ACCENT_GOLD), (px + 18, py + ph - 62))
         self.screen.blit(
             self.font_sm.render("Keys: [SPACE] Roll/Pause  [+/-] Speed  [ESC] Menu", True, TEXT_MUTED),
@@ -636,32 +662,37 @@ class LudoGUI:
                 if event.key in (pygame.K_1, pygame.K_KP1):
                     self.start_ai_vs_ai()
                 elif event.key in (pygame.K_2, pygame.K_KP2):
-                    self.screen_state = "setup_human"
+                    self.screen_state = "setup_custom"
                 elif event.key in (pygame.K_3, pygame.K_KP3, pygame.K_ESCAPE):
                     return False
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if self.btn_menu_ai.clicked(event.pos):
                     self.start_ai_vs_ai()
-                elif self.btn_menu_human.clicked(event.pos):
-                    self.screen_state = "setup_human"
+                elif self.btn_menu_multi.clicked(event.pos):
+                    self.screen_state = "setup_custom"
                 elif self.btn_menu_quit.clicked(event.pos):
                     return False
 
-        elif self.screen_state == "setup_human":
+        elif self.screen_state == "setup_custom":
             if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                 self.screen_state = "menu"
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                for idx, btn in enumerate(self.btn_seat_choices):
+                if self.btn_preset_1h.clicked(event.pos):
+                    self.seat_roles = ["Human", "Expectimax(d=1)", "Greedy", "QLearning"]
+                elif self.btn_preset_2h.clicked(event.pos):
+                    self.seat_roles = ["Human", "Greedy", "Human", "Expectimax(d=1)"]
+                elif self.btn_preset_4h.clicked(event.pos):
+                    self.seat_roles = ["Human", "Human", "Human", "Human"]
+
+                for p, btn in enumerate(self.btn_seat_role_cycles):
                     if btn.clicked(event.pos):
-                        self.selected_human_seat = idx
-                for i, btn in enumerate(self.btn_opp_cycles):
-                    if btn.clicked(event.pos):
-                        cur = AI_CATALOG.index(self.selected_opponents[i])
-                        self.selected_opponents[i] = AI_CATALOG[(cur + 1) % len(AI_CATALOG)]
+                        cur = SEAT_ROLE_OPTIONS.index(self.seat_roles[p])
+                        self.seat_roles[p] = SEAT_ROLE_OPTIONS[(cur + 1) % len(SEAT_ROLE_OPTIONS)]
+
                 if self.btn_setup_back.clicked(event.pos):
                     self.screen_state = "menu"
                 elif self.btn_setup_start.clicked(event.pos):
-                    self.start_human_vs_ai()
+                    self.start_match_with_roles(self.seat_roles)
 
         elif self.screen_state == "game":
             if event.type == pygame.KEYDOWN:
@@ -673,10 +704,7 @@ class LudoGUI:
                     else:
                         self.paused = not self.paused
                 elif event.key == pygame.K_r:
-                    if any(s is None for s in self.seats):
-                        self.start_human_vs_ai()
-                    else:
-                        self.start_ai_vs_ai()
+                    self.start_match_with_roles(self.seat_roles)
                 elif event.key in (pygame.K_EQUALS, pygame.K_PLUS):
                     self.step_delay_ms = max(30, self.step_delay_ms // 2)
                 elif event.key == pygame.K_MINUS:
@@ -698,10 +726,7 @@ class LudoGUI:
                     self.paused = not self.paused
                     return True
                 if self.btn_top_restart.clicked(event.pos):
-                    if any(s is None for s in self.seats):
-                        self.start_human_vs_ai()
-                    else:
-                        self.start_ai_vs_ai()
+                    self.start_match_with_roles(self.seat_roles)
                     return True
 
                 for btn, delay in self.speed_buttons:
@@ -711,10 +736,7 @@ class LudoGUI:
 
                 if self.env.done:
                     if self.btn_over_again.clicked(event.pos):
-                        if any(s is None for s in self.seats):
-                            self.start_human_vs_ai()
-                        else:
-                            self.start_ai_vs_ai()
+                        self.start_match_with_roles(self.seat_roles)
                     elif self.btn_over_menu.clicked(event.pos):
                         self.screen_state = "menu"
                     return True
@@ -735,13 +757,11 @@ class LudoGUI:
         p = self.env.current_player
 
         if self.seats[p] is None:
-            # Human turn: wait for click on Roll Dice, then auto-pass if no valid actions
             if self.pending_dice is not None and not self.valid_actions:
                 if now - self.last_step_time >= max(500, self.step_delay_ms):
                     self._execute_turn_step(None)
             return
 
-        # AI turn: roll first, pause for step_delay_ms so user can see dice, then move
         if self.pending_dice is None:
             if now - self.last_step_time >= self.step_delay_ms // 2:
                 self._roll_now()
@@ -765,7 +785,7 @@ class LudoGUI:
 
             if self.screen_state == "menu":
                 self._draw_menu_screen()
-            elif self.screen_state == "setup_human":
+            elif self.screen_state == "setup_custom":
                 self._draw_setup_screen()
             else:
                 self.screen.fill(BG_COLOR)
