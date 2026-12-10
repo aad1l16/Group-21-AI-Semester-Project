@@ -1,0 +1,5 @@
+agent,games,wins,win_rate_pct,avg_win_turns,avg_move_ms
+Random,400,20,5.0,467.0,0.0006
+Greedy,400,179,44.75,411.4,0.0421
+Expectimax(d=1),400,162,40.5,421.4,0.5895
+QLearning,400,39,9.75,427.3,0.0413
